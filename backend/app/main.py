@@ -92,13 +92,19 @@ def studio_server() -> StdioServerParameters:
 
 
 def is_read_only_tool(name: str) -> bool:
+    # Default-deny: only known inspection operations are callable without confirmation.
     normalized = name.lower()
-    write_markers = (
-        "edit", "write", "create", "delete", "remove", "insert", "execute",
-        "run_luau", "save", "publish", "import", "generate", "move", "clone",
-        "rename", "set_", "update", "play", "stop", "open_place", "open_plugin",
-    )
-    return not any(marker in normalized for marker in write_markers)
+    safe_exact = {
+        "list_roblox_studios",
+        "search_game_tree",
+        "inspect_instance",
+        "script_search",
+        "script_read",
+        "script_grep",
+        "get_console_output",
+        "screen_capture",
+    }
+    return normalized in safe_exact
 
 
 @app.get("/api/studio/tools")
