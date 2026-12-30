@@ -29,6 +29,12 @@ class ChatRequest(BaseModel):
     model: str | None = None
 
 
+class StudioToolRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    confirm: bool = False
+
+
 async def ollama_get(path: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=5.0) as client:
         response = await client.get(f"{OLLAMA_URL}{path}")
@@ -74,6 +80,88 @@ async def studio_status() -> dict[str, Any]:
                 }
     except Exception as exc:
         return {"connected": False, "server": "Roblox_Studio", "error": str(exc)}
+
+
+
+def studio_server() -> StdioServerParameters:
+    return StdioServerParameters(
+        command="cmd.exe",
+        args=["/c", "cd /d %LOCALAPPDATA%\\Roblox && .\\mcp.bat"],
+        env=dict(os.environ),
+    )
+
+
+def is_read_only_tool(name: str) -> bool:
+    normalized = name.lower()
+    write_markers = (
+        "edit", "write", "create", "delete", "remove", "insert", "execute",
+        "run_luau", "save", "publish", "import", "generate", "move", "clone",
+        "rename", "set_", "update", "play", "stop", "open_place", "open_plugin",
+    )
+    return not any(marker in normalized for marker in write_markers)
+
+
+@app.get("/api/studio/tools")
+async def studio_tools() -> dict[str, Any]:
+    """Return live tool names and input schemas from the local Roblox MCP server."""
+    if platform.system() != "Windows":
+        raise HTTPException(status_code=501, detail="Roblox Studio MCP is supported here on Windows.")
+    try:
+        async with stdio_client(studio_server()) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                result = await session.list_tools()
+                return {
+                    "connected": True,
+                    "tools": [
+                        {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "inputSchema": tool.inputSchema,
+                            "readOnly": is_read_only_tool(tool.name),
+                        }
+                        for tool in result.tools
+                    ],
+                }
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Roblox Studio MCP unavailable: {exc}") from exc
+
+
+@app.post("/api/studio/tool")
+async def call_studio_tool(request: StudioToolRequest) -> dict[str, Any]:
+    """Call one live Studio MCP tool; mutating tools require explicit confirmation."""
+    if platform.system() != "Windows":
+        raise HTTPException(status_code=501, detail="Roblox Studio MCP is supported here on Windows.")
+    try:
+        async with stdio_client(studio_server()) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                available = await session.list_tools()
+                selected = next((tool for tool in available.tools if tool.name == request.name), None)
+                if selected is None:
+                    raise HTTPException(status_code=404, detail="Unknown Roblox Studio MCP tool.")
+                read_only = is_read_only_tool(selected.name)
+                if not read_only and not request.confirm:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="This tool may modify the Studio project. Retry with confirm=true after user approval.",
+                    )
+                result = await session.call_tool(selected.name, arguments=request.arguments)
+                return {
+                    "ok": not bool(result.isError),
+                    "tool": selected.name,
+                    "readOnly": read_only,
+                    "content": [
+                        {"type": item.type, "text": getattr(item, "text", None)}
+                        for item in result.content
+                    ],
+                    "structuredContent": getattr(result, "structuredContent", None),
+                    "isError": result.isError,
+                }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Roblox Studio tool call failed: {exc}") from exc
 
 
 @app.get("/api/models")
