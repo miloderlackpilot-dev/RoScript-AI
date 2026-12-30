@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import os
+import platform
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 OLLAMA_URL = os.getenv("ROSCRIPT_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 DEFAULT_MODEL = os.getenv("ROSCRIPT_MODEL", "")
@@ -42,6 +45,35 @@ async def health() -> dict[str, Any]:
         return {"ok": True, "ollama": True, "model": selected, "studio": False}
     except (httpx.HTTPError, ValueError):
         return {"ok": True, "ollama": False, "model": None, "studio": False}
+
+
+
+@app.get("/api/studio/status")
+async def studio_status() -> dict[str, Any]:
+    """Verify the configured local Roblox Studio MCP server."""
+    if platform.system() != "Windows":
+        return {"connected": False, "error": "The Roblox Studio MCP launcher requires Windows."}
+
+    server = StdioServerParameters(
+        command="cmd.exe",
+        args=["/c", "cd /d %LOCALAPPDATA%\\Roblox && .\\mcp.bat"],
+        env=dict(os.environ),
+    )
+    try:
+        async with stdio_client(server) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                result = await session.list_tools()
+                return {
+                    "connected": True,
+                    "server": "Roblox_Studio",
+                    "tools": [
+                        {"name": tool.name, "description": tool.description}
+                        for tool in result.tools
+                    ],
+                }
+    except Exception as exc:
+        return {"connected": False, "server": "Roblox_Studio", "error": str(exc)}
 
 
 @app.get("/api/models")
